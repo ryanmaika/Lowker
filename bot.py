@@ -2,18 +2,19 @@ import json
 import os
 import re
 from datetime import datetime
-from io import BytesIO
 import requests
 from PIL import Image, ImageDraw, ImageFont
 from google import genai
 
 # ===== KONFIGURASI ENV (GitHub Secrets) =====
-SERPER_API_KEY = os.environ["SERPER_API_KEY"]          # Daftar gratis di serper.dev
-GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]          # Dari Google AI Studio
-FB_PAGE_ID = os.environ["FB_PAGE_ID"]                  # ID Facebook Page
-FB_PAGE_TOKEN = os.environ["FB_PAGE_TOKEN"]            # Page Access Token (Never Expire)
-THREADS_USER_ID = os.environ.get("THREADS_USER_ID")    # Opsional (isi jika Threads sudah aktif)
-THREADS_ACCESS_TOKEN = os.environ.get("THREADS_ACCESS_TOKEN")
+SERPER_API_KEY = os.environ["SERPER_API_KEY"]
+GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
+FB_PAGE_ID = os.environ["FB_PAGE_ID"]
+FB_PAGE_TOKEN = os.environ["FB_PAGE_TOKEN"]
+
+# Zernio API untuk Threads
+ZERNIO_API_KEY = os.environ.get("ZERNIO_API_KEY")
+ZERNIO_THREADS_ACCOUNT_ID = os.environ.get("ZERNIO_THREADS_ACCOUNT_ID")
 
 POSTED_FILE = "posted.json"
 MAX_POST_PER_RUN = 3
@@ -37,7 +38,7 @@ def load_posted():
 
 def save_posted(data):
     with open(POSTED_FILE, "w", encoding="utf-8") as f:
-        json.dump(data[-300:], f, indent=2)  # Simpan 300 URL terakhir
+        json.dump(data[-300:], f, indent=2)
 
 
 def search_google_jobs():
@@ -109,14 +110,14 @@ def generate_poster(job, source_url, output_path="poster.png"):
     img = Image.new("RGB", (w, h), "#0F172A")
     draw = ImageDraw.Draw(img)
 
-    # Fallback font bawaan Linux Ubuntu (GitHub Actions)
     def get_font(size, bold=False):
-        paths = [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        ]
-        for p in paths:
-            if os.path.exists(p):
-                return ImageFont.truetype(p, size)
+        path = (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
+            if bold
+            else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+        )
+        if os.path.exists(path):
+            return ImageFont.truetype(path, size)
         return ImageFont.load_default()
 
     f_badge = get_font(30, bold=True)
@@ -127,7 +128,12 @@ def generate_poster(job, source_url, output_path="poster.png"):
 
     # Header accent
     draw.rectangle([0, 0, w, 130], fill="#2563EB")
-    draw.text((60, 45), "LOWONGAN KERJA JAWA TIMUR • @bursakerjajawatimur", fill="#FFFFFF", font=f_badge)
+    draw.text(
+        (60, 45),
+        "LOWONGAN KERJA JAWA TIMUR • @bursakerjajawatimur",
+        fill="#FFFFFF",
+        font=f_badge,
+    )
 
     # Konten utama
     y = 200
@@ -152,13 +158,23 @@ def generate_poster(job, source_url, output_path="poster.png"):
     y += 30
     draw.text((60, y), "CARA MELAMAR:", fill="#94A3B8", font=f_small)
     y += 45
-    draw.text((60, y), job.get("cara_melamar", "Cek tautan sumber resmi")[:60], fill="#FDE047", font=f_body)
+    draw.text(
+        (60, y),
+        job.get("cara_melamar", "Cek tautan sumber resmi")[:60],
+        fill="#FDE047",
+        font=f_body,
+    )
 
-    # Footer sumber & tanggal
+    # Footer
     draw.rectangle([0, h - 120, w, h], fill="#1E293B")
     date_str = datetime.now().strftime("%d %b %Y")
     draw.text((60, h - 85), f"Sumber: {source_url[:65]}", fill="#CBD5E1", font=f_small)
-    draw.text((60, h - 45), f"Diindeks: {date_str} | Waspada penipuan berkedok rekrutmen!", fill="#94A3B8", font=f_small)
+    draw.text(
+        (60, h - 45),
+        f"Diindeks: {date_str} | Waspada penipuan berkedok rekrutmen!",
+        fill="#94A3B8",
+        font=f_small,
+    )
 
     img.save(output_path)
     return output_path
@@ -177,7 +193,6 @@ def post_to_facebook_page(image_path, caption):
 
 
 def get_fb_photo_url(photo_id):
-    # Mengambil URL publik gambar dari FB agar bisa dipakai Threads API
     url = f"https://graph.facebook.com/v21.0/{photo_id}"
     params = {"fields": "images", "access_token": FB_PAGE_TOKEN}
     r = requests.get(url, params=params, timeout=30)
@@ -187,30 +202,31 @@ def get_fb_photo_url(photo_id):
 
 
 def post_to_threads(image_url, caption):
-    if not (THREADS_USER_ID and THREADS_ACCESS_TOKEN and image_url):
-        print("[Threads] Dilewati (token/user_id belum diisi).")
+    if not (ZERNIO_API_KEY and ZERNIO_THREADS_ACCOUNT_ID and image_url):
+        print("[Threads/Zernio] Dilewati (API key / account ID / URL gambar belum ada).")
         return
-    # Langkah 1: Buat media container
-    create_url = f"https://graph.threads.net/v1.0/{THREADS_USER_ID}/threads"
-    payload = {
-        "media_type": "IMAGE",
-        "image_url": image_url,
-        "text": caption[:490],  # Batas karakter Threads 500 karakter
-        "access_token": THREADS_ACCESS_TOKEN,
-    }
-    r1 = requests.post(create_url, data=payload, timeout=30)
-    r1.raise_for_status()
-    creation_id = r1.json()["id"]
 
-    # Langkah 2: Publish container
-    pub_url = f"https://graph.threads.net/v1.0/{THREADS_USER_ID}/threads_publish"
-    r2 = requests.post(
-        pub_url,
-        data={"creation_id": creation_id, "access_token": THREADS_ACCESS_TOKEN},
-        timeout=30,
-    )
-    r2.raise_for_status()
-    print(f"[Threads] Berhasil post ID: {r2.json().get('id')}")
+    url = "https://zernio.com/api/v1/posts"
+    headers = {
+        "Authorization": f"Bearer {ZERNIO_API_KEY}",
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "content": caption[:500],  # Batas maksimal karakter Threads = 500
+        "mediaItems": [{"type": "image", "url": image_url}],
+        "platforms": [
+            {
+                "platform": "threads",
+                "accountId": ZERNIO_THREADS_ACCOUNT_ID,
+            }
+        ],
+        "publishNow": True,
+    }
+
+    r = requests.post(url, headers=headers, json=payload, timeout=30)
+    r.raise_for_status()
+    data = r.json()
+    print(f"[Threads/Zernio] Berhasil post: {data.get('post', {}).get('_id')}")
 
 
 def main():
