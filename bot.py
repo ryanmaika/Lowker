@@ -26,11 +26,17 @@ MIN_IMAGE_HEIGHT = 400
 
 # Kecualikan portal besar yang selalu 403 di server GitHub Actions
 JATIM_QUERY = (
-    '("lowongan kerja" OR "loker" OR "hiring") '
+    '("lowongan kerja" OR "loker" OR "hiring" OR "we are hiring" OR "need urgently" OR "lowker") '
     '("Jawa Timur" OR "Surabaya" OR "Sidoarjo" OR "Malang" OR "Gresik" '
     'OR "Kediri" OR "Mojokerto" OR "Jember" OR "Banyuwangi" OR "Pasuruan" '
-    'OR "Madiun" OR "Blitar" OR "Probolinggo" OR "Tuban" OR "Lamongan" OR "Bojonegoro") '
-    '-site:id.jobstreet.com -site:id.jooble.org -site:id.indeed.com'
+    'OR "Madiun" OR "Blitar" OR "Probolinggo" OR "Tuban" OR "Lamongan" OR "Bojonegoro" '
+    'OR "Batu" OR "Bangkalan" OR "Bondowoso" OR "Jombang" OR "Lumajang" '
+    'OR "Magetan" OR "Nganjuk" OR "Ngawi" OR "Pacitan" OR "Pamekasan" '
+    'OR "Ponorogo" OR "Sampang" OR "Situbondo" OR "Sumenep" OR "Trenggalek" '
+    'OR "Tulungagung") '
+    '-site:id.jobstreet.com -site:id.jooble.org -site:id.indeed.com '
+    '-site:dealls.com -site:kalibrr.com -site:karir.com '
+    '-site:loker.id -site:disnakerja.com -site:linkedin.com/jobs -site:glints.com/id'
 )
 
 HEADERS = {
@@ -166,7 +172,7 @@ def fetch_page_data(page_url, poster_output="poster.jpg"):
             continue
 
     if not poster_path:
-        print(f"[Info] Tidak ada poster asli di {page_url}, lanjut mode teks + email.")
+        print(f"[Info] Tidak ada poster asli di {page_url}, lanjut mode teks + email/link.")
 
     return page_text, found_emails, poster_path
 
@@ -208,12 +214,23 @@ Tugas:
         return None
 
 
-def build_fb_caption(job, has_poster):
+def has_valid_email(job):
+    email = str(job.get("email_lamaran", "")).strip()
+    if not email:
+        return False
+    low = email.lower()
+    if "tidak tertera" in low or "@" not in email:
+        return False
+    return True
+
+
+def build_fb_caption(job, has_poster, link):
     if has_poster:
         cara_melamar = "Kualifikasi & Cara Melamar: Ikuti Petunjuk Pada Poster"
+    elif has_valid_email(job):
+        cara_melamar = f"Alamat email pengiriman lamaran kerja : {job['email_lamaran'].strip()}"
     else:
-        email = job.get("email_lamaran", "Tidak tertera di sumber")
-        cara_melamar = f"Alamat email pengiriman lamaran kerja : {email}"
+        cara_melamar = f"Informasi lengkap di : {link}"
 
     return (
         f"LOWONGAN KERJA : {job['posisi']}\n"
@@ -227,12 +244,13 @@ def build_fb_caption(job, has_poster):
     )
 
 
-def build_threads_caption(job, has_poster):
+def build_threads_caption(job, has_poster, link):
     if has_poster:
         cara = "Kualifikasi & Cara Melamar: Cek Poster"
+    elif has_valid_email(job):
+        cara = f"Email lamaran: {job['email_lamaran'].strip()}"
     else:
-        email = job.get("email_lamaran", "Tidak tertera di sumber")
-        cara = f"Email lamaran: {email}"
+        cara = f"Informasi lengkap di : {link}"
 
     text = (
         f"LOWONGAN KERJA : {job['posisi']}\n"
@@ -357,8 +375,8 @@ def main():
                 time.sleep(jeda)
 
             has_poster = poster_path is not None
-            fb_caption = build_fb_caption(job, has_poster)
-            threads_caption = build_threads_caption(job, has_poster)
+            fb_caption = build_fb_caption(job, has_poster, link)
+            threads_caption = build_threads_caption(job, has_poster, link)
 
             photo_id = post_to_facebook_page(fb_caption, image_path=poster_path)
             fb_img_url = get_fb_photo_url(photo_id)
