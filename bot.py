@@ -60,11 +60,13 @@ def search_google_jobs():
         "q": JATIM_QUERY,
         "gl": "id",
         "hl": "id",
-        "tbs": "qdr:d2",  # Filter 2x24 jam terakhir yang terindeks Google
-        "num": 15,
+        "tbs": "qdr:d",  # Standar Serper: past 24 hours (atau gunakan "qdr:w" untuk 1 minggu)
+        "num": 10,
     }
     resp = requests.post(url, headers=headers, json=payload, timeout=30)
-    resp.raise_for_status()
+    if not resp.ok:
+        print(f"[Serper Error {resp.status_code}]: {resp.text}")
+        resp.raise_for_status()
     return resp.json().get("organic", [])
 
 
