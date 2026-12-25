@@ -1,5 +1,6 @@
 import json
 import os
+import random
 import re
 import time
 from io import BytesIO
@@ -323,7 +324,7 @@ def main():
     results = search_google_jobs()
     count = 0
 
-    for item in results:
+    for idx, item in enumerate(results):
         link = item.get("link", "")
         # Lapis 1: Cek URL
         if not link or link in posted["urls"]:
@@ -350,6 +351,12 @@ def main():
                 posted["urls"].append(link)
                 continue
 
+            # Opsi 2: Jeda acak 2-4 menit sebelum posting berikutnya (jika sudah ada posting sebelumnya di sesi ini)
+            if count > 0:
+                jeda = random.randint(120, 240)
+                print(f"[Jeda] Menunggu {jeda} detik sebelum posting berikutnya...")
+                time.sleep(jeda)
+
             has_poster = poster_path is not None
             fb_caption = build_fb_caption(job, has_poster)
             threads_caption = build_threads_caption(job, has_poster)
@@ -361,9 +368,6 @@ def main():
             posted["urls"].append(link)
             posted["jobs"].append(job_key)
             count += 1
-
-            # Jeda 8 detik antar posting agar aman dari limit API
-            time.sleep(8)
 
         except Exception as e:
             print(f"[Error] Gagal memproses {link}: {e}")
