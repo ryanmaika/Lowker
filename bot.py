@@ -1,9 +1,11 @@
 import json
 import os
 import re
-from datetime import datetime
+from io import BytesIO
+from urllib.parse import urljoin
 import requests
-from PIL import Image, ImageDraw, ImageFont
+from bs4 import BeautifulSoup
+from PIL import Image
 from google import genai
 
 # ===== KONFIGURASI ENV (GitHub Secrets) =====
@@ -18,6 +20,8 @@ ZERNIO_THREADS_ACCOUNT_ID = os.environ.get("ZERNIO_THREADS_ACCOUNT_ID")
 
 POSTED_FILE = "posted.json"
 MAX_POST_PER_RUN = 3
+MIN_IMAGE_WIDTH = 400
+MIN_IMAGE_HEIGHT = 400
 
 JATIM_QUERY = (
     '("lowongan kerja" OR "loker" OR "hiring") '
@@ -25,6 +29,13 @@ JATIM_QUERY = (
     'OR "Kediri" OR "Mojokerto" OR "Jember" OR "Banyuwangi" OR "Pasuruan" '
     'OR "Madiun" OR "Blitar" OR "Probolinggo" OR "Tuban" OR "Lamongan" OR "Bojonegoro")'
 )
+
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    )
+}
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 
@@ -49,20 +60,101 @@ def search_google_jobs():
         "gl": "id",
         "hl": "id",
         "tbs": "qdr:d2",  # Filter 2x24 jam terakhir yang terindeks Google
-        "num": 10,
+        "num": 15,
     }
     resp = requests.post(url, headers=headers, json=payload, timeout=30)
     resp.raise_for_status()
     return resp.json().get("organic", [])
 
 
-def extract_and_filter_with_ai(title, snippet, link):
+def fetch_page_data(page_url, poster_output="poster.jpg"):
+    """
+    Mengambil teks halaman (untuk ekstrak email & detail) sekaligus mencoba mengunduh
+    poster asli jika tersedia di halaman tersebut.
+    Mengembalikan tuple: (page_text, found_emails, poster_path_or_None)
+    """
+    try:
+        r = requests.get(page_url, headers=HEADERS, timeout=20)
+        r.raise_for_status()
+    except Exception as e:
+        print(f"[Info] Tidak bisa membuka halaman {page_url}: {e}")
+        return "", [], None
+
+    soup = BeautifulSoup(r.text, "html.parser")
+
+    # Ekstrak teks & semua alamat email yang tertera di halaman
+    page_text = soup.get_text(separator=" ", strip=True)[:6000]
+    found_emails = list(
+        dict.fromkeys(
+            re.findall(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", r.text)
+        )
+    )
+    # Buang email dummy/sistem yang umum
+    found_emails = [
+        em for em in found_emails
+        if not any(bad in em.lower() for bad in ["example.com", "sentry", "wixpress", ".png", ".jpg"])
+    ]
+
+    # Cari kandidat poster asli
+    candidates = []
+    for meta_attr in [
+        {"property": "og:image"},
+        {"name": "twitter:image"},
+        {"property": "og:image:url"},
+    ]:
+        tag = soup.find("meta", attrs=meta_attr)
+        if tag and tag.get("content"):
+            candidates.append(urljoin(page_url, tag["content"].strip()))
+
+    container = soup.find("article") or soup.find("main") or soup
+    for img in container.find_all("img"):
+        src = img.get("data-src") or img.get("data-lazy-src") or img.get("src")
+        if not src:
+            continue
+        full_url = urljoin(page_url, src.strip())
+        low = full_url.lower()
+        if any(bad in low for bad in ["logo", "icon", "avatar", "favicon", ".svg", "banner-iklan"]):
+            continue
+        if full_url not in candidates:
+            candidates.append(full_url)
+
+    poster_path = None
+    for img_url in candidates[:10]:
+        try:
+            ir = requests.get(img_url, headers=HEADERS, timeout=15)
+            ir.raise_for_status()
+            if "image" not in ir.headers.get("Content-Type", "").lower():
+                continue
+
+            img = Image.open(BytesIO(ir.content))
+            w, h = img.size
+            if w < MIN_IMAGE_WIDTH or h < MIN_IMAGE_HEIGHT:
+                continue
+
+            if img.mode in ("RGBA", "P"):
+                img = img.convert("RGB")
+            img.save(poster_output, format="JPEG", quality=92)
+            poster_path = poster_output
+            print(f"[Poster Asli] Ditemukan ({w}x{h}) dari: {img_url}")
+            break
+        except Exception:
+            continue
+
+    if not poster_path:
+        print(f"[Info] Tidak ada poster asli di {page_url}, lanjut mode teks + email.")
+
+    return page_text, found_emails, poster_path
+
+
+def extract_and_filter_with_ai(title, snippet, link, page_text, found_emails):
     prompt = f"""
 Anda adalah AI kurator lowongan kerja untuk @bursakerjajawatimur.
-Analisis hasil pencarian Google berikut:
+Analisis informasi lowongan kerja berikut:
 Judul: {title}
 Cuplikan: {snippet}
 Link: {link}
+Teks Halaman (potongan): {page_text[:3000]}
+Email yang terdeteksi di halaman: {", ".join(found_emails) if found_emails else "Tidak ditemukan"}
 
 Tugas:
 1. Tentukan apakah ini benar-benar lowongan kerja aktif yang penempatannya HANYA di Provinsi Jawa Timur.
@@ -72,9 +164,8 @@ Tugas:
   "is_valid_jatim": true,
   "posisi": "Nama Posisi",
   "kota": "Kota/Kabupaten di Jawa Timur",
-  "perusahaan": "Nama Perusahaan (jika tidak tercantum, tulis: Perusahaan Tertera di Link)",
-  "kualifikasi_singkat": ["poin 1", "poin 2", "poin 3"],
-  "cara_melamar": "Instruksi singkat melamar atau cek link sumber"
+  "perusahaan": "Nama Perusahaan (jika tidak tercantum, tulis: Lihat pada sumber/poster)",
+  "email_lamaran": "Alamat email pengiriman lamaran kerja yang paling tepat (jika tidak ada email sama sekali, tulis: Tidak tertera di sumber)"
 }}
 """
     response = client.models.generate_content(
@@ -92,12 +183,18 @@ Tugas:
         return None
 
 
-def build_caption(job):
+def build_caption(job, has_poster):
+    if has_poster:
+        cara_melamar = "Kualifikasi & Cara Melamar: Ikuti Petunjuk Pada Poster"
+    else:
+        email = job.get("email_lamaran", "Tidak tertera di sumber")
+        cara_melamar = f"Alamat email pengiriman lamaran kerja : {email}"
+
     return (
         f"LOWONGAN KERJA : {job['posisi']}\n"
         f"PENEMPATAN : {job['kota']}\n"
         f"PERUSAHAAN: {job['perusahaan']}\n\n"
-        f"Kualifikasi & Cara Melamar: Ikuti Petunjuk Pada Poster\n"
+        f"{cara_melamar}\n"
         f"👍Mohon bantu sebarkan informasi ini kepada teman, kerabat, atau sahabat yang sedang membutuhkan pekerjaan. Semoga bermanfaat!\n"
         f"📌 DISCLAIMER: \n"
         f"@bursakerjajawatimur tidak bertanggung jawab atas segala kerugian dalam proses rekrutmen. "
@@ -105,94 +202,38 @@ def build_caption(job):
     )
 
 
-def generate_poster(job, source_url, output_path="poster.png"):
-    w, h = 1080, 1080
-    img = Image.new("RGB", (w, h), "#0F172A")
-    draw = ImageDraw.Draw(img)
-
-    def get_font(size, bold=False):
-        path = (
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-            if bold
-            else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-        )
-        if os.path.exists(path):
-            return ImageFont.truetype(path, size)
-        return ImageFont.load_default()
-
-    f_badge = get_font(30, bold=True)
-    f_title = get_font(56, bold=True)
-    f_sub = get_font(36, bold=False)
-    f_body = get_font(30, bold=False)
-    f_small = get_font(24, bold=False)
-
-    # Header accent
-    draw.rectangle([0, 0, w, 130], fill="#2563EB")
-    draw.text(
-        (60, 45),
-        "LOWONGAN KERJA JAWA TIMUR • @bursakerjajawatimur",
-        fill="#FFFFFF",
-        font=f_badge,
-    )
-
-    # Konten utama
-    y = 200
-    draw.text((60, y), "POSISI YANG DICARI:", fill="#94A3B8", font=f_small)
-    y += 40
-    draw.text((60, y), job["posisi"][:42], fill="#F8FAFC", font=f_title)
-
-    y += 110
-    draw.text((60, y), f"Perusahaan : {job['perusahaan'][:45]}", fill="#E2E8F0", font=f_sub)
-    y += 60
-    draw.text((60, y), f"Penempatan : {job['kota']}", fill="#38BDF8", font=f_sub)
-
-    y += 100
-    draw.line([(60, y), (w - 60, y)], fill="#334155", width=3)
-    y += 40
-    draw.text((60, y), "KUALIFIKASI / RINGKASAN:", fill="#94A3B8", font=f_small)
-    y += 45
-    for k in job.get("kualifikasi_singkat", [])[:4]:
-        draw.text((60, y), f"• {k[:55]}", fill="#F1F5F9", font=f_body)
-        y += 50
-
-    y += 30
-    draw.text((60, y), "CARA MELAMAR:", fill="#94A3B8", font=f_small)
-    y += 45
-    draw.text(
-        (60, y),
-        job.get("cara_melamar", "Cek tautan sumber resmi")[:60],
-        fill="#FDE047",
-        font=f_body,
-    )
-
-    # Footer
-    draw.rectangle([0, h - 120, w, h], fill="#1E293B")
-    date_str = datetime.now().strftime("%d %b %Y")
-    draw.text((60, h - 85), f"Sumber: {source_url[:65]}", fill="#CBD5E1", font=f_small)
-    draw.text(
-        (60, h - 45),
-        f"Diindeks: {date_str} | Waspada penipuan berkedok rekrutmen!",
-        fill="#94A3B8",
-        font=f_small,
-    )
-
-    img.save(output_path)
-    return output_path
-
-
-def post_to_facebook_page(image_path, caption):
-    url = f"https://graph.facebook.com/v21.0/{FB_PAGE_ID}/photos"
-    with open(image_path, "rb") as img:
-        files = {"source": img}
-        data = {"caption": caption, "access_token": FB_PAGE_TOKEN}
-        r = requests.post(url, data=data, files=files, timeout=60)
+def post_to_facebook_page(caption, image_path=None):
+    if image_path:
+        # Mode dengan poster asli
+        url = f"https://graph.facebook.com/v21.0/{FB_PAGE_ID}/photos"
+        with open(image_path, "rb") as img:
+            r = requests.post(
+                url,
+                data={"caption": caption, "access_token": FB_PAGE_TOKEN},
+                files={"source": img},
+                timeout=60,
+            )
         r.raise_for_status()
         photo_id = r.json().get("id")
-        print(f"[FB] Berhasil post photo_id: {photo_id}")
+        print(f"[FB] Berhasil post FOTO photo_id: {photo_id}")
         return photo_id
+    else:
+        # Mode teks saja (tanpa poster)
+        url = f"https://graph.facebook.com/v21.0/{FB_PAGE_ID}/feed"
+        r = requests.post(
+            url,
+            data={"message": caption, "access_token": FB_PAGE_TOKEN},
+            timeout=60,
+        )
+        r.raise_for_status()
+        post_id = r.json().get("id")
+        print(f"[FB] Berhasil post TEKS post_id: {post_id}")
+        return None
 
 
 def get_fb_photo_url(photo_id):
+    if not photo_id:
+        return None
     url = f"https://graph.facebook.com/v21.0/{photo_id}"
     params = {"fields": "images", "access_token": FB_PAGE_TOKEN}
     r = requests.get(url, params=params, timeout=30)
@@ -201,9 +242,9 @@ def get_fb_photo_url(photo_id):
     return images[0]["source"] if images else None
 
 
-def post_to_threads(image_url, caption):
-    if not (ZERNIO_API_KEY and ZERNIO_THREADS_ACCOUNT_ID and image_url):
-        print("[Threads/Zernio] Dilewati (API key / account ID / URL gambar belum ada).")
+def post_to_threads(caption, image_url=None):
+    if not (ZERNIO_API_KEY and ZERNIO_THREADS_ACCOUNT_ID):
+        print("[Threads/Zernio] Dilewati (API key / account ID belum diisi).")
         return
 
     url = "https://zernio.com/api/v1/posts"
@@ -213,7 +254,6 @@ def post_to_threads(image_url, caption):
     }
     payload = {
         "content": caption[:500],  # Batas maksimal karakter Threads = 500
-        "mediaItems": [{"type": "image", "url": image_url}],
         "platforms": [
             {
                 "platform": "threads",
@@ -222,11 +262,15 @@ def post_to_threads(image_url, caption):
         ],
         "publishNow": True,
     }
+    # Lampirkan mediaItems hanya jika ada poster asli
+    if image_url:
+        payload["mediaItems"] = [{"type": "image", "url": image_url}]
 
     r = requests.post(url, headers=headers, json=payload, timeout=30)
     r.raise_for_status()
     data = r.json()
-    print(f"[Threads/Zernio] Berhasil post: {data.get('post', {}).get('_id')}")
+    mode = "FOTO" if image_url else "TEKS"
+    print(f"[Threads/Zernio] Berhasil post ({mode}): {data.get('post', {}).get('_id')}")
 
 
 def main():
@@ -241,18 +285,25 @@ def main():
         if not link or link in posted:
             continue
 
+        page_text, found_emails, poster_path = fetch_page_data(link)
+
         job = extract_and_filter_with_ai(
-            item.get("title", ""), item.get("snippet", ""), link
+            item.get("title", ""),
+            item.get("snippet", ""),
+            link,
+            page_text,
+            found_emails,
         )
         if not job:
+            posted.append(link)
             continue
 
-        caption = build_caption(job)
-        poster_path = generate_poster(job, link)
+        has_poster = poster_path is not None
+        caption = build_caption(job, has_poster)
 
-        photo_id = post_to_facebook_page(poster_path, caption)
+        photo_id = post_to_facebook_page(caption, image_path=poster_path)
         fb_img_url = get_fb_photo_url(photo_id)
-        post_to_threads(fb_img_url, caption)
+        post_to_threads(caption, image_url=fb_img_url)
 
         posted.append(link)
         count += 1
