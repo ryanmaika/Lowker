@@ -11,14 +11,14 @@ from PIL import Image
 from google import genai
 
 # ===== KONFIGURASI ENV (GitHub Secrets) =====
-SERPER_API_KEY = os.environ["SERPER_API_KEY"]
-GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
-FB_PAGE_ID = os.environ["FB_PAGE_ID"]
-FB_PAGE_TOKEN = os.environ["FB_PAGE_TOKEN"]
+SERPER_API_KEY = os.environ["SERPER_API_KEY"].strip()
+GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
+FB_PAGE_ID = os.environ["FB_PAGE_ID"].strip()
+FB_PAGE_TOKEN = os.environ["FB_PAGE_TOKEN"].strip()
 
 # Zernio API untuk Threads
-ZERNIO_API_KEY = os.environ.get("ZERNIO_API_KEY")
-ZERNIO_THREADS_ACCOUNT_ID = os.environ.get("ZERNIO_THREADS_ACCOUNT_ID")
+ZERNIO_API_KEY = (os.environ.get("ZERNIO_API_KEY") or "").strip()
+ZERNIO_THREADS_ACCOUNT_ID = (os.environ.get("ZERNIO_THREADS_ACCOUNT_ID") or "").strip()
 
 POSTED_FILE = "posted.json"
 MIN_IMAGE_WIDTH = 400
@@ -194,7 +194,7 @@ Tugas:
 }}
 """
     response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",  # Diperbarui sesuai pesan error API
+        model="gemini-3.5-flash-lite",
         contents=prompt,
     )
     raw = response.text.strip()
@@ -255,7 +255,9 @@ def post_to_facebook_page(caption, image_path=None):
                 files={"source": img},
                 timeout=60,
             )
-        r.raise_for_status()
+        if not r.ok:
+            print(f"[FB Error FOTO {r.status_code}]: {r.text}")
+            r.raise_for_status()
         photo_id = r.json().get("id")
         print(f"[FB] Berhasil post FOTO photo_id: {photo_id}")
         return photo_id
@@ -266,7 +268,9 @@ def post_to_facebook_page(caption, image_path=None):
             data={"message": caption, "access_token": FB_PAGE_TOKEN},
             timeout=60,
         )
-        r.raise_for_status()
+        if not r.ok:
+            print(f"[FB Error TEKS {r.status_code}]: {r.text}")
+            r.raise_for_status()
         post_id = r.json().get("id")
         print(f"[FB] Berhasil post TEKS post_id: {post_id}")
         return None
@@ -278,7 +282,9 @@ def get_fb_photo_url(photo_id):
     url = f"https://graph.facebook.com/v21.0/{photo_id}"
     params = {"fields": "images", "access_token": FB_PAGE_TOKEN}
     r = requests.get(url, params=params, timeout=30)
-    r.raise_for_status()
+    if not r.ok:
+        print(f"[FB Error Get Photo URL {r.status_code}]: {r.text}")
+        r.raise_for_status()
     images = r.json().get("images", [])
     return images[0]["source"] if images else None
 
