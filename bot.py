@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 from io import BytesIO
 from urllib.parse import urljoin
 import requests
@@ -19,16 +20,14 @@ ZERNIO_API_KEY = os.environ.get("ZERNIO_API_KEY")
 ZERNIO_THREADS_ACCOUNT_ID = os.environ.get("ZERNIO_THREADS_ACCOUNT_ID")
 
 POSTED_FILE = "posted.json"
-MAX_POST_PER_RUN = 3
 MIN_IMAGE_WIDTH = 400
 MIN_IMAGE_HEIGHT = 400
 
 JATIM_QUERY = (
-    '("lowongan kerja" OR "loker" OR "hiring" OR "Lowker" OR "Hiring Alert" OR "WE ARE HIRING" OR "Bursa Kerja") '
-    '("Jawa Timur" OR "Surabaya" OR "Sidoarjo" OR "Malang" OR "Gresik" OR "Bangkalan" OR "Madura" OR "Lumajang" OR "Jombang" '
-    'OR "Kediri" OR "Mojokerto" OR "Jember" OR "Banyuwangi" OR "Pasuruan" OR "Magetan" OR "Nganjuk" OR "Ngawi" OR "Pacitan" '
-    'OR "Situbondo" OR "Sumenep" OR "Trenggalek" OR "Tulungagung" OR "Baru" '
-    'OR "Madiun" OR "Blitar" OR "Probolinggo" OR "Tuban" OR "Lamongan" OR "Bojonegoro" OR "Pamekasan" OR "Ponorogo" OR "Sampang")'
+    '("lowongan kerja" OR "loker" OR "hiring") '
+    '("Jawa Timur" OR "Surabaya" OR "Sidoarjo" OR "Malang" OR "Gresik" '
+    'OR "Kediri" OR "Mojokerto" OR "Jember" OR "Banyuwangi" OR "Pasuruan" '
+    'OR "Madiun" OR "Blitar" OR "Probolinggo" OR "Tuban" OR "Lamongan" OR "Bojonegoro")'
 )
 
 HEADERS = {
@@ -42,15 +41,41 @@ client = genai.Client(api_key=GEMINI_API_KEY)
 
 
 def load_posted():
+    """
+    Format posted.json:
+    {
+      "urls": [...],
+      "jobs": ["pt sinar maju|admin gudang|sidoarjo", ...]
+    }
+    Tetap kompatibel jika file lama masih berbentuk list [].
+    """
     if not os.path.exists(POSTED_FILE):
-        return []
+        return {"urls": [], "jobs": []}
     with open(POSTED_FILE, "r", encoding="utf-8") as f:
-        return json.load(f)
+        data = json.load(f)
+    if isinstance(data, list):
+        return {"urls": data, "jobs": []}
+    return {
+        "urls": data.get("urls", []),
+        "jobs": data.get("jobs", []),
+    }
 
 
 def save_posted(data):
+    clean = {
+        "urls": data["urls"][-500:],
+        "jobs": data["jobs"][-500:],
+    }
     with open(POSTED_FILE, "w", encoding="utf-8") as f:
-        json.dump(data[-300:], f, indent=2)
+        json.dump(clean, f, indent=2)
+
+
+def make_job_key(job):
+    """Membuat kunci unik dari perusahaan + posisi + kota agar lowongan sama beda web tetap di-skip."""
+    def norm(text):
+        return re.sub(r"[^a-z0-9]+", " ", str(text).lower()).strip()
+
+    return f"{norm(job.get('perusahaan', ''))}|{norm(job.get('posisi', ''))}|{norm(job.get('kota', ''))}"
 
 
 def search_google_jobs():
@@ -60,7 +85,7 @@ def search_google_jobs():
         "q": JATIM_QUERY,
         "gl": "id",
         "hl": "id",
-        "tbs": "qdr:d",  # Standar Serper: past 24 hours (atau gunakan "qdr:w" untuk 1 minggu)
+        "tbs": "qdr:d",  # Standar Serper: 24 jam terakhir (ganti "qdr:w" jika ingin 1 minggu)
         "num": 10,
     }
     resp = requests.post(url, headers=headers, json=payload, timeout=30)
@@ -92,7 +117,6 @@ def fetch_page_data(page_url, poster_output="poster.jpg"):
             re.findall(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", r.text)
         )
     )
-    # Buang email dummy/sistem yang umum
     found_emails = [
         em for em in found_emails
         if not any(bad in em.lower() for bad in ["example.com", "sentry", "wixpress", ".png", ".jpg"])
@@ -186,7 +210,7 @@ Tugas:
         return None
 
 
-def build_caption(job, has_poster):
+def build_fb_caption(job, has_poster):
     if has_poster:
         cara_melamar = "Kualifikasi & Cara Melamar: Ikuti Petunjuk Pada Poster"
     else:
@@ -205,9 +229,27 @@ def build_caption(job, has_poster):
     )
 
 
+def build_threads_caption(job, has_poster):
+    """Versi ringkas khusus Threads agar selalu di bawah 500 karakter dan tidak terpotong."""
+    if has_poster:
+        cara = "Kualifikasi & Cara Melamar: Cek Poster"
+    else:
+        email = job.get("email_lamaran", "Tidak tertera di sumber")
+        cara = f"Email lamaran: {email}"
+
+    text = (
+        f"LOWONGAN KERJA : {job['posisi']}\n"
+        f"PENEMPATAN : {job['kota']}\n"
+        f"PERUSAHAAN: {job['perusahaan']}\n\n"
+        f"{cara}\n\n"
+        f"📌 Disclaimer: @bursakerjajawatimur tidak bertanggung jawab atas segala kerugian rekrutmen. "
+        f"Perusahaan resmi tidak pernah meminta biaya."
+    )
+    return text[:500]
+
+
 def post_to_facebook_page(caption, image_path=None):
     if image_path:
-        # Mode dengan poster asli
         url = f"https://graph.facebook.com/v21.0/{FB_PAGE_ID}/photos"
         with open(image_path, "rb") as img:
             r = requests.post(
@@ -221,7 +263,6 @@ def post_to_facebook_page(caption, image_path=None):
         print(f"[FB] Berhasil post FOTO photo_id: {photo_id}")
         return photo_id
     else:
-        # Mode teks saja (tanpa poster)
         url = f"https://graph.facebook.com/v21.0/{FB_PAGE_ID}/feed"
         r = requests.post(
             url,
@@ -256,7 +297,7 @@ def post_to_threads(caption, image_url=None):
         "Content-Type": "application/json",
     }
     payload = {
-        "content": caption[:500],  # Batas maksimal karakter Threads = 500
+        "content": caption[:500],
         "platforms": [
             {
                 "platform": "threads",
@@ -265,12 +306,13 @@ def post_to_threads(caption, image_url=None):
         ],
         "publishNow": True,
     }
-    # Lampirkan mediaItems hanya jika ada poster asli
     if image_url:
         payload["mediaItems"] = [{"type": "image", "url": image_url}]
 
     r = requests.post(url, headers=headers, json=payload, timeout=30)
-    r.raise_for_status()
+    if not r.ok:
+        print(f"[Zernio Error {r.status_code}]: {r.text}")
+        r.raise_for_status()
     data = r.json()
     mode = "FOTO" if image_url else "TEKS"
     print(f"[Threads/Zernio] Berhasil post ({mode}): {data.get('post', {}).get('_id')}")
@@ -282,34 +324,50 @@ def main():
     count = 0
 
     for item in results:
-        if count >= MAX_POST_PER_RUN:
-            break
         link = item.get("link", "")
-        if not link or link in posted:
+        # Lapis 1: Cek URL
+        if not link or link in posted["urls"]:
             continue
 
-        page_text, found_emails, poster_path = fetch_page_data(link)
+        try:
+            page_text, found_emails, poster_path = fetch_page_data(link)
 
-        job = extract_and_filter_with_ai(
-            item.get("title", ""),
-            item.get("snippet", ""),
-            link,
-            page_text,
-            found_emails,
-        )
-        if not job:
-            posted.append(link)
+            job = extract_and_filter_with_ai(
+                item.get("title", ""),
+                item.get("snippet", ""),
+                link,
+                page_text,
+                found_emails,
+            )
+            if not job:
+                posted["urls"].append(link)
+                continue
+
+            # Lapis 2: Cek duplikat isi (perusahaan + posisi + kota)
+            job_key = make_job_key(job)
+            if job_key in posted["jobs"]:
+                print(f"[Skip Duplikat] Lowongan sudah pernah diposting: {job_key}")
+                posted["urls"].append(link)
+                continue
+
+            has_poster = poster_path is not None
+            fb_caption = build_fb_caption(job, has_poster)
+            threads_caption = build_threads_caption(job, has_poster)
+
+            photo_id = post_to_facebook_page(fb_caption, image_path=poster_path)
+            fb_img_url = get_fb_photo_url(photo_id)
+            post_to_threads(threads_caption, image_url=fb_img_url)
+
+            posted["urls"].append(link)
+            posted["jobs"].append(job_key)
+            count += 1
+
+            # Jeda 8 detik antar posting agar aman dari limit API
+            time.sleep(8)
+
+        except Exception as e:
+            print(f"[Error] Gagal memproses {link}: {e}")
             continue
-
-        has_poster = poster_path is not None
-        caption = build_caption(job, has_poster)
-
-        photo_id = post_to_facebook_page(caption, image_path=poster_path)
-        fb_img_url = get_fb_photo_url(photo_id)
-        post_to_threads(caption, image_url=fb_img_url)
-
-        posted.append(link)
-        count += 1
 
     save_posted(posted)
     print(f"Selesai. Total posting baru: {count}")
