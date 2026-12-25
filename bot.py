@@ -16,9 +16,9 @@ GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
 FB_PAGE_ID = os.environ["FB_PAGE_ID"].strip()
 FB_PAGE_TOKEN = os.environ["FB_PAGE_TOKEN"].strip()
 
-# Zernio API untuk Threads
-ZERNIO_API_KEY = (os.environ.get("ZERNIO_API_KEY") or "").strip()
-ZERNIO_THREADS_ACCOUNT_ID = (os.environ.get("ZERNIO_THREADS_ACCOUNT_ID") or "").strip()
+# Meta Threads API Resmi
+THREADS_USER_ID = (os.environ.get("THREADS_USER_ID") or "").strip()
+THREADS_ACCESS_TOKEN = (os.environ.get("THREADS_ACCESS_TOKEN") or "").strip()
 
 POSTED_FILE = "posted.json"
 MIN_IMAGE_WIDTH = 400
@@ -34,7 +34,7 @@ JATIM_QUERY = (
     'OR "Magetan" OR "Nganjuk" OR "Ngawi" OR "Pacitan" OR "Pamekasan" '
     'OR "Ponorogo" OR "Sampang" OR "Situbondo" OR "Sumenep" OR "Trenggalek" '
     'OR "Tulungagung") '
-    '-site:id.jobstreet.com -site:id.jooble.org -site:id.indeed.com -site:jatimloker.com'
+    '-site:id.jobstreet.com -site:id.jooble.org -site:id.indeed.com -site:jatimloker.com '
     '-site:dealls.com -site:kalibrr.com -site:karir.com '
     '-site:loker.id -site:disnakerja.com -site:linkedin.com/jobs -site:glints.com/id'
 )
@@ -312,35 +312,51 @@ def get_fb_photo_url(photo_id):
 
 
 def post_to_threads(caption, image_url=None):
-    if not (ZERNIO_API_KEY and ZERNIO_THREADS_ACCOUNT_ID):
-        print("[Threads/Zernio] Dilewati (API key / account ID belum diisi).")
+    if not (THREADS_USER_ID and THREADS_ACCESS_TOKEN):
+        print("[Threads] Dilewati (THREADS_USER_ID / THREADS_ACCESS_TOKEN belum diisi).")
         return
 
-    url = "https://zernio.com/api/v1/posts"
-    headers = {
-        "Authorization": f"Bearer {ZERNIO_API_KEY}",
-        "Content-Type": "application/json",
-    }
+    # Langkah 1: Buat Media Container
+    create_url = f"https://graph.threads.net/v1.0/{THREADS_USER_ID}/threads"
     payload = {
-        "content": caption[:500],
-        "platforms": [
-            {
-                "platform": "threads",
-                "accountId": ZERNIO_THREADS_ACCOUNT_ID,
-            }
-        ],
-        "publishNow": True,
+        "text": caption[:500],
+        "access_token": THREADS_ACCESS_TOKEN,
     }
     if image_url:
-        payload["mediaItems"] = [{"type": "image", "url": image_url}]
+        payload["media_type"] = "IMAGE"
+        payload["image_url"] = image_url
+        mode = "FOTO"
+    else:
+        payload["media_type"] = "TEXT"
+        mode = "TEKS"
 
-    r = requests.post(url, headers=headers, json=payload, timeout=30)
-    if not r.ok:
-        print(f"[Zernio Error {r.status_code}]: {r.text}")
-        r.raise_for_status()
-    data = r.json()
-    mode = "FOTO" if image_url else "TEKS"
-    print(f"[Threads/Zernio] Berhasil post ({mode}): {data.get('post', {}).get('_id')}")
+    r_create = requests.post(create_url, data=payload, timeout=30)
+    if not r_create.ok:
+        print(f"[Threads Error Create Container {r_create.status_code}]: {r_create.text}")
+        r_create.raise_for_status()
+
+    creation_id = r_create.json().get("id")
+    if not creation_id:
+        print(f"[Threads Error] Tidak mendapat creation_id: {r_create.text}")
+        return
+
+    # Jeda sebentar agar server Meta selesai memproses gambar (jika ada)
+    if image_url:
+        time.sleep(5)
+
+    # Langkah 2: Publish Container
+    publish_url = f"https://graph.threads.net/v1.0/{THREADS_USER_ID}/threads_publish"
+    publish_payload = {
+        "creation_id": creation_id,
+        "access_token": THREADS_ACCESS_TOKEN,
+    }
+    r_pub = requests.post(publish_url, data=publish_payload, timeout=30)
+    if not r_pub.ok:
+        print(f"[Threads Error Publish {r_pub.status_code}]: {r_pub.text}")
+        r_pub.raise_for_status()
+
+    post_id = r_pub.json().get("id")
+    print(f"[Threads] Berhasil post ({mode}) post_id: {post_id}")
 
 
 def main():
