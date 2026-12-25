@@ -24,10 +24,11 @@ MIN_IMAGE_WIDTH = 400
 MIN_IMAGE_HEIGHT = 400
 
 JATIM_QUERY = (
-    '("lowongan kerja" OR "loker" OR "hiring") '
-    '("Jawa Timur" OR "Surabaya" OR "Sidoarjo" OR "Malang" OR "Gresik" '
-    'OR "Kediri" OR "Mojokerto" OR "Jember" OR "Banyuwangi" OR "Pasuruan" '
-    'OR "Madiun" OR "Blitar" OR "Probolinggo" OR "Tuban" OR "Lamongan" OR "Bojonegoro")'
+    '("lowongan kerja" OR "loker" OR "hiring" OR "Lowker" OR "Hiring Alert" OR "WE ARE HIRING" OR "Bursa Kerja") '
+    '("Jawa Timur" OR "Surabaya" OR "Sidoarjo" OR "Malang" OR "Gresik" OR "Bangkalan" OR "Madura" OR "Lumajang" OR "Jombang" '
+    'OR "Kediri" OR "Mojokerto" OR "Jember" OR "Banyuwangi" OR "Pasuruan" OR "Magetan" OR "Nganjuk" OR "Ngawi" OR "Pacitan" '
+    'OR "Situbondo" OR "Sumenep" OR "Trenggalek" OR "Tulungagung" OR "Baru" '
+    'OR "Madiun" OR "Blitar" OR "Probolinggo" OR "Tuban" OR "Lamongan" OR "Bojonegoro" OR "Pamekasan" OR "Ponorogo" OR "Sampang")'
 )
 
 HEADERS = {
