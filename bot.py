@@ -34,7 +34,7 @@ JATIM_QUERY = (
     'OR "Magetan" OR "Nganjuk" OR "Ngawi" OR "Pacitan" OR "Pamekasan" '
     'OR "Ponorogo" OR "Sampang" OR "Situbondo" OR "Sumenep" OR "Trenggalek" '
     'OR "Tulungagung") '
-    '-site:id.jobstreet.com -site:id.jooble.org -site:id.indeed.com '
+    '-site:id.jobstreet.com -site:id.jooble.org -site:id.indeed.com -site:jatimloker.com'
     '-site:dealls.com -site:kalibrr.com -site:karir.com '
     '-site:loker.id -site:disnakerja.com -site:linkedin.com/jobs -site:glints.com/id'
 )
@@ -103,6 +103,10 @@ def fetch_page_data(page_url, poster_output="poster.jpg"):
 
     try:
         r = requests.get(page_url, headers=HEADERS, timeout=20)
+        # Cek jika di-redirect ke halaman captcha Google atau kena 429 dari web target
+        if r.status_code == 429 or "google.com/sorry" in r.url:
+            print(f"[Skip Scraping] Website membatasi akses IP server: {page_url}")
+            return "", [], None
         r.raise_for_status()
     except Exception as e:
         print(f"[Info] Tidak bisa membuka halaman {page_url}: {e}")
