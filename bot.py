@@ -24,11 +24,13 @@ POSTED_FILE = "posted.json"
 MIN_IMAGE_WIDTH = 400
 MIN_IMAGE_HEIGHT = 400
 
+# Kecualikan portal besar yang selalu 403 di server GitHub Actions
 JATIM_QUERY = (
     '("lowongan kerja" OR "loker" OR "hiring") '
     '("Jawa Timur" OR "Surabaya" OR "Sidoarjo" OR "Malang" OR "Gresik" '
     'OR "Kediri" OR "Mojokerto" OR "Jember" OR "Banyuwangi" OR "Pasuruan" '
-    'OR "Madiun" OR "Blitar" OR "Probolinggo" OR "Tuban" OR "Lamongan" OR "Bojonegoro")'
+    'OR "Madiun" OR "Blitar" OR "Probolinggo" OR "Tuban" OR "Lamongan" OR "Bojonegoro") '
+    '-site:id.jobstreet.com -site:id.jooble.org -site:id.indeed.com'
 )
 
 HEADERS = {
@@ -42,14 +44,6 @@ client = genai.Client(api_key=GEMINI_API_KEY)
 
 
 def load_posted():
-    """
-    Format posted.json:
-    {
-      "urls": [...],
-      "jobs": ["pt sinar maju|admin gudang|sidoarjo", ...]
-    }
-    Tetap kompatibel jika file lama masih berbentuk list [].
-    """
     if not os.path.exists(POSTED_FILE):
         return {"urls": [], "jobs": []}
     with open(POSTED_FILE, "r", encoding="utf-8") as f:
@@ -72,7 +66,6 @@ def save_posted(data):
 
 
 def make_job_key(job):
-    """Membuat kunci unik dari perusahaan + posisi + kota agar lowongan sama beda web tetap di-skip."""
     def norm(text):
         return re.sub(r"[^a-z0-9]+", " ", str(text).lower()).strip()
 
@@ -86,7 +79,7 @@ def search_google_jobs():
         "q": JATIM_QUERY,
         "gl": "id",
         "hl": "id",
-        "tbs": "qdr:d",  # Standar Serper: 24 jam terakhir (ganti "qdr:w" jika ingin 1 minggu)
+        "tbs": "qdr:d",
         "num": 10,
     }
     resp = requests.post(url, headers=headers, json=payload, timeout=30)
@@ -97,11 +90,11 @@ def search_google_jobs():
 
 
 def fetch_page_data(page_url, poster_output="poster.jpg"):
-    """
-    Mengambil teks halaman (untuk ekstrak email & detail) sekaligus mencoba mengunduh
-    poster asli jika tersedia di halaman tersebut.
-    Mengembalikan tuple: (page_text, found_emails, poster_path_or_None)
-    """
+    # Lewati scraping jika URL redirect Google
+    if "google.com/goto" in page_url or "google.com/sorry" in page_url:
+        print(f"[Info] URL redirect Google, lanjut pakai title & snippet: {page_url}")
+        return "", [], None
+
     try:
         r = requests.get(page_url, headers=HEADERS, timeout=20)
         r.raise_for_status()
@@ -111,7 +104,6 @@ def fetch_page_data(page_url, poster_output="poster.jpg"):
 
     soup = BeautifulSoup(r.text, "html.parser")
 
-    # Ekstrak teks & semua alamat email yang tertera di halaman
     page_text = soup.get_text(separator=" ", strip=True)[:6000]
     found_emails = list(
         dict.fromkeys(
@@ -123,7 +115,11 @@ def fetch_page_data(page_url, poster_output="poster.jpg"):
         if not any(bad in em.lower() for bad in ["example.com", "sentry", "wixpress", ".png", ".jpg"])
     ]
 
-    # Cari kandidat poster asli
+    bad_keywords = [
+        "logo", "icon", "avatar", "favicon", ".svg",
+        "banner-iklan", "og-default", "default.", "placeholder"
+    ]
+
     candidates = []
     for meta_attr in [
         {"property": "og:image"},
@@ -132,7 +128,9 @@ def fetch_page_data(page_url, poster_output="poster.jpg"):
     ]:
         tag = soup.find("meta", attrs=meta_attr)
         if tag and tag.get("content"):
-            candidates.append(urljoin(page_url, tag["content"].strip()))
+            full_url = urljoin(page_url, tag["content"].strip())
+            if not any(bad in full_url.lower() for bad in bad_keywords):
+                candidates.append(full_url)
 
     container = soup.find("article") or soup.find("main") or soup
     for img in container.find_all("img"):
@@ -140,8 +138,7 @@ def fetch_page_data(page_url, poster_output="poster.jpg"):
         if not src:
             continue
         full_url = urljoin(page_url, src.strip())
-        low = full_url.lower()
-        if any(bad in low for bad in ["logo", "icon", "avatar", "favicon", ".svg", "banner-iklan"]):
+        if any(bad in full_url.lower() for bad in bad_keywords):
             continue
         if full_url not in candidates:
             candidates.append(full_url)
@@ -197,7 +194,7 @@ Tugas:
 }}
 """
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",  # Diperbarui sesuai pesan error API
         contents=prompt,
     )
     raw = response.text.strip()
@@ -231,7 +228,6 @@ def build_fb_caption(job, has_poster):
 
 
 def build_threads_caption(job, has_poster):
-    """Versi ringkas khusus Threads agar selalu di bawah 500 karakter dan tidak terpotong."""
     if has_poster:
         cara = "Kualifikasi & Cara Melamar: Cek Poster"
     else:
@@ -324,9 +320,8 @@ def main():
     results = search_google_jobs()
     count = 0
 
-    for idx, item in enumerate(results):
+    for item in results:
         link = item.get("link", "")
-        # Lapis 1: Cek URL
         if not link or link in posted["urls"]:
             continue
 
@@ -344,14 +339,12 @@ def main():
                 posted["urls"].append(link)
                 continue
 
-            # Lapis 2: Cek duplikat isi (perusahaan + posisi + kota)
             job_key = make_job_key(job)
             if job_key in posted["jobs"]:
                 print(f"[Skip Duplikat] Lowongan sudah pernah diposting: {job_key}")
                 posted["urls"].append(link)
                 continue
 
-            # Opsi 2: Jeda acak 2-4 menit sebelum posting berikutnya (jika sudah ada posting sebelumnya di sesi ini)
             if count > 0:
                 jeda = random.randint(120, 240)
                 print(f"[Jeda] Menunggu {jeda} detik sebelum posting berikutnya...")
