@@ -268,6 +268,7 @@ def build_threads_caption(job, has_poster, link):
 
 
 def post_to_facebook_page(caption, image_path=None):
+    print(f"[FB DEBUG] ID={FB_PAGE_ID} | TOKEN_PREFIX={FB_PAGE_TOKEN[:12]}... | LEN={len(FB_PAGE_TOKEN)}", flush=True)
     if image_path:
         url = f"https://graph.facebook.com/v21.0/{FB_PAGE_ID}/photos"
         with open(image_path, "rb") as img:
