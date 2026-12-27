@@ -13,8 +13,8 @@ from google import genai
 # ===== KONFIGURASI ENV (GitHub Secrets) =====
 SERPER_API_KEY = os.environ["SERPER_API_KEY"].strip()
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
-FB_PAGE_ID = os.environ["FB_PAGE_ID"].strip()
-FB_PAGE_TOKEN = os.environ["FB_PAGE_TOKEN"].strip()
+FB_PAGE_ID = (os.environ.get("FB_PAGE_ID") or "").strip()
+FB_PAGE_TOKEN = (os.environ.get("FB_PAGE_TOKEN") or "").strip()
 
 # Meta Threads API Resmi
 THREADS_USER_ID = (os.environ.get("THREADS_USER_ID") or "").strip()
@@ -96,14 +96,12 @@ def search_google_jobs():
 
 
 def fetch_page_data(page_url, poster_output="poster.jpg"):
-    # Lewati scraping jika URL redirect Google
     if "google.com/goto" in page_url or "google.com/sorry" in page_url:
         print(f"[Info] URL redirect Google, lanjut pakai title & snippet: {page_url}")
         return "", [], None
 
     try:
         r = requests.get(page_url, headers=HEADERS, timeout=20)
-        # Cek jika di-redirect ke halaman captcha Google atau kena 429 dari web target
         if r.status_code == 429 or "google.com/sorry" in r.url:
             print(f"[Skip Scraping] Website membatasi akses IP server: {page_url}")
             return "", [], None
@@ -268,7 +266,10 @@ def build_threads_caption(job, has_poster, link):
 
 
 def post_to_facebook_page(caption, image_path=None):
-    print(f"[FB DEBUG] ID={FB_PAGE_ID} | TOKEN_PREFIX={FB_PAGE_TOKEN[:12]}... | LEN={len(FB_PAGE_TOKEN)}", flush=True)
+    if not (FB_PAGE_ID and FB_PAGE_TOKEN):
+        print("[FB] Dilewati (FB_PAGE_ID / FB_PAGE_TOKEN belum diisi).")
+        return False, None
+
     if image_path:
         url = f"https://graph.facebook.com/v21.0/{FB_PAGE_ID}/photos"
         with open(image_path, "rb") as img:
@@ -280,10 +281,10 @@ def post_to_facebook_page(caption, image_path=None):
             )
         if not r.ok:
             print(f"[FB Error FOTO {r.status_code}]: {r.text}")
-            r.raise_for_status()
+            return False, None
         photo_id = r.json().get("id")
         print(f"[FB] Berhasil post FOTO photo_id: {photo_id}")
-        return photo_id
+        return True, photo_id
     else:
         url = f"https://graph.facebook.com/v21.0/{FB_PAGE_ID}/feed"
         r = requests.post(
@@ -293,29 +294,33 @@ def post_to_facebook_page(caption, image_path=None):
         )
         if not r.ok:
             print(f"[FB Error TEKS {r.status_code}]: {r.text}")
-            r.raise_for_status()
+            return False, None
         post_id = r.json().get("id")
         print(f"[FB] Berhasil post TEKS post_id: {post_id}")
-        return None
+        return True, None
 
 
 def get_fb_photo_url(photo_id):
     if not photo_id:
         return None
-    url = f"https://graph.facebook.com/v21.0/{photo_id}"
-    params = {"fields": "images", "access_token": FB_PAGE_TOKEN}
-    r = requests.get(url, params=params, timeout=30)
-    if not r.ok:
-        print(f"[FB Error Get Photo URL {r.status_code}]: {r.text}")
-        r.raise_for_status()
-    images = r.json().get("images", [])
-    return images[0]["source"] if images else None
+    try:
+        url = f"https://graph.facebook.com/v21.0/{photo_id}"
+        params = {"fields": "images", "access_token": FB_PAGE_TOKEN}
+        r = requests.get(url, params=params, timeout=30)
+        if not r.ok:
+            print(f"[FB Error Get Photo URL {r.status_code}]: {r.text}")
+            return None
+        images = r.json().get("images", [])
+        return images[0]["source"] if images else None
+    except Exception as e:
+        print(f"[FB Error Get Photo URL]: {e}")
+        return None
 
 
 def post_to_threads(caption, image_url=None):
     if not (THREADS_USER_ID and THREADS_ACCESS_TOKEN):
         print("[Threads] Dilewati (THREADS_USER_ID / THREADS_ACCESS_TOKEN belum diisi).")
-        return
+        return False
 
     # Langkah 1: Buat Media Container
     create_url = f"https://graph.threads.net/v1.0/{THREADS_USER_ID}/threads"
@@ -334,14 +339,13 @@ def post_to_threads(caption, image_url=None):
     r_create = requests.post(create_url, data=payload, timeout=30)
     if not r_create.ok:
         print(f"[Threads Error Create Container {r_create.status_code}]: {r_create.text}")
-        r_create.raise_for_status()
+        return False
 
     creation_id = r_create.json().get("id")
     if not creation_id:
         print(f"[Threads Error] Tidak mendapat creation_id: {r_create.text}")
-        return
+        return False
 
-    # Jeda sebentar agar server Meta selesai memproses gambar (jika ada)
     if image_url:
         time.sleep(5)
 
@@ -354,10 +358,11 @@ def post_to_threads(caption, image_url=None):
     r_pub = requests.post(publish_url, data=publish_payload, timeout=30)
     if not r_pub.ok:
         print(f"[Threads Error Publish {r_pub.status_code}]: {r_pub.text}")
-        r_pub.raise_for_status()
+        return False
 
     post_id = r_pub.json().get("id")
     print(f"[Threads] Berhasil post ({mode}) post_id: {post_id}")
+    return True
 
 
 def main():
@@ -397,15 +402,33 @@ def main():
 
             has_poster = poster_path is not None
             fb_caption = build_fb_caption(job, has_poster, link)
-            threads_caption = build_threads_caption(job, has_poster, link)
 
-            photo_id = post_to_facebook_page(fb_caption, image_path=poster_path)
-            fb_img_url = get_fb_photo_url(photo_id)
-            post_to_threads(threads_caption, image_url=fb_img_url)
+            fb_ok = False
+            threads_ok = False
+            fb_img_url = None
 
-            posted["urls"].append(link)
-            posted["jobs"].append(job_key)
-            count += 1
+            # 1. Coba posting ke Facebook
+            try:
+                fb_ok, photo_id = post_to_facebook_page(fb_caption, image_path=poster_path)
+                if fb_ok and photo_id:
+                    fb_img_url = get_fb_photo_url(photo_id)
+            except Exception as e:
+                print(f"[FB] Dilewati karena error: {e}")
+
+            # 2. Tetap lanjut posting ke Threads meskipun FB gagal
+            try:
+                # Jika FB gagal upload foto, ubah caption Threads agar tidak menulis "Cek Poster"
+                threads_has_poster = fb_img_url is not None
+                threads_caption = build_threads_caption(job, threads_has_poster, link)
+                threads_ok = post_to_threads(threads_caption, image_url=fb_img_url)
+            except Exception as e:
+                print(f"[Threads] Dilewati karena error: {e}")
+
+            # Simpan ke posted.json jika minimal salah satu platform berhasil
+            if fb_ok or threads_ok:
+                posted["urls"].append(link)
+                posted["jobs"].append(job_key)
+                count += 1
 
         except Exception as e:
             print(f"[Error] Gagal memproses {link}: {e}")
