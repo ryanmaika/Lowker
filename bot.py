@@ -15,6 +15,7 @@ SERPER_API_KEY = os.environ["SERPER_API_KEY"].strip()
 GEMINI_API_KEY = os.environ["GEMINI_API_KEY"].strip()
 FB_PAGE_ID = (os.environ.get("FB_PAGE_ID") or "").strip()
 FB_PAGE_TOKEN = (os.environ.get("FB_PAGE_TOKEN") or "").strip()
+MAKE_WEBHOOK_URL = (os.environ.get("MAKE_WEBHOOK_URL") or "").strip()
 
 # Meta Threads API Resmi
 THREADS_USER_ID = (os.environ.get("THREADS_USER_ID") or "").strip()
@@ -300,6 +301,27 @@ def post_to_facebook_page(caption, image_path=None):
         return True, None
 
 
+def post_to_make_webhook(message, link=""):
+    if not MAKE_WEBHOOK_URL:
+        print("[Make.com] Dilewati (MAKE_WEBHOOK_URL belum diisi).")
+        return False
+
+    payload = {
+        "message": message,
+        "link": link,
+    }
+    try:
+        r = requests.post(MAKE_WEBHOOK_URL, json=payload, timeout=30)
+        if not r.ok:
+            print(f"[Make.com Error {r.status_code}]: {r.text}")
+            return False
+        print("[Make.com] Berhasil kirim ke Webhook Make.com -> Facebook Page.")
+        return True
+    except Exception as e:
+        print(f"[Make.com Error]: {e}")
+        return False
+
+
 def get_fb_photo_url(photo_id):
     if not photo_id:
         return None
@@ -407,13 +429,21 @@ def main():
             threads_ok = False
             fb_img_url = None
 
-            # 1. Coba posting ke Facebook
+            # 1. Coba posting ke Facebook via Graph API
             try:
                 fb_ok, photo_id = post_to_facebook_page(fb_caption, image_path=poster_path)
                 if fb_ok and photo_id:
                     fb_img_url = get_fb_photo_url(photo_id)
             except Exception as e:
                 print(f"[FB] Dilewati karena error: {e}")
+
+            # 1b. Jika Graph API FB gagal/tidak aktif, kirim via Make.com Webhook
+            if not fb_ok and MAKE_WEBHOOK_URL:
+                try:
+                    make_caption = build_fb_caption(job, False, link)
+                    fb_ok = post_to_make_webhook(make_caption, link=link)
+                except Exception as e:
+                    print(f"[Make.com] Dilewati karena error: {e}")
 
             # 2. Tetap lanjut posting ke Threads meskipun FB gagal
             try:
